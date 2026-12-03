@@ -1,0 +1,21 @@
+# 红线（见 CONTRIBUTING.md）：真实群数据与图文件不得入库
+out/
+data/
+*.log
+.env
+share_*.json
+*_mapping.json
+*.graphml
+*.gexf
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+*.egg-info/
+dist/
+build/
+
+# 工具缓存
+.ruff_cache/
+.pytest_cache/
