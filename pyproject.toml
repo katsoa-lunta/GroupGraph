@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "groupgraph"
-version = "0.1.0"
+version = "0.2.0"
 description = "群聊社交图谱分析（单机自用本地工具，数据不出本机）"
 readme = "README.md"
 requires-python = ">=3.10"

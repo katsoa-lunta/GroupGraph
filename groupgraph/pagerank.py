@@ -10,6 +10,10 @@
 start 通常只需冷启动几分之一的迭代次数。增量接口不做任何近似——
 近似会引入与全量不一致的误差，对拍就会红；warm start 最坏情况
 只是回到冷启动的迭代次数，不会更慢。
+
+性能取舍：numpy 可用时，用 float64 稠密向量 + bincount 稀疏散射代替
+逐边 Python 字典累加；不引入 scipy 依赖。numpy 缺失时自动回退到原始
+纯 Python 实现，两条路径使用相同公式、收敛判据和 warm-start 语义。
 """
 
 from __future__ import annotations
@@ -34,6 +38,23 @@ def pagerank(
     initial: dict[str, float] | None = None,
 ) -> tuple[dict[str, float], int]:
     """幂迭代 PageRank。返回 (排名向量, 实际迭代次数)。"""
+    if not graph.nodes:
+        return {}, 0
+    try:
+        import numpy  # noqa: F401  仅探测可用性，实际调用在向量化实现内
+    except ImportError:
+        return _pagerank_pure(graph, alpha, tol, max_iter, initial)
+    return _pagerank_numpy(graph, alpha, tol, max_iter, initial)
+
+
+def _pagerank_pure(
+    graph: Graph,
+    alpha: float = DEFAULT_ALPHA,
+    tol: float = DEFAULT_TOL,
+    max_iter: int = DEFAULT_MAX_ITER,
+    initial: dict[str, float] | None = None,
+) -> tuple[dict[str, float], int]:
+    """纯标准库路径；保留原始累加顺序，作为无 numpy 时的正确性基线。"""
     nodes = sorted(graph.nodes)
     n = len(nodes)
     if n == 0:
@@ -64,6 +85,71 @@ def pagerank(
         if err < n * tol:
             return x, it
     return x, max_iter
+
+
+def _pagerank_numpy(
+    graph: Graph,
+    alpha: float = DEFAULT_ALPHA,
+    tol: float = DEFAULT_TOL,
+    max_iter: int = DEFAULT_MAX_ITER,
+    initial: dict[str, float] | None = None,
+) -> tuple[dict[str, float], int]:
+    """numpy 路径：边表只构建一次，每轮在 C 层完成稀疏矩阵向量乘。"""
+    import numpy
+
+    nodes = sorted(graph.nodes)
+    n = len(nodes)
+    if n == 0:
+        return {}, 0
+    index = {u: i for i, u in enumerate(nodes)}
+    out_sum = numpy.zeros(n, dtype=numpy.float64)
+    sources = []
+    targets = []
+    weights = []
+    for i, u in enumerate(nodes):
+        row = graph.adj.get(u, {})
+        total = sum(row.values())
+        out_sum[i] = total
+        if total == 0.0:
+            continue
+        for v, w in row.items():
+            sources.append(i)
+            targets.append(index[v])
+            weights.append(w)
+    src = numpy.asarray(sources, dtype=numpy.int64)
+    dst = numpy.asarray(targets, dtype=numpy.int64)
+    edge_weight = numpy.asarray(weights, dtype=numpy.float64)
+
+    if initial:
+        x = numpy.asarray([initial.get(u, 0.0) for u in nodes], dtype=numpy.float64)
+    else:
+        x = numpy.full(n, 1.0 / n, dtype=numpy.float64)
+    total = float(x.sum())
+    if total <= 0.0:
+        x.fill(1.0 / n)
+    else:
+        x /= total
+
+    dangling = out_sum == 0.0
+    inv_out = numpy.zeros(n, dtype=numpy.float64)
+    numpy.divide(1.0, out_sum, out=inv_out, where=~dangling)
+    base = (1.0 - alpha) / n
+    for it in range(1, max_iter + 1):
+        dangling_share = float(x[dangling].sum()) / n
+        nxt = numpy.full(n, base + alpha * dangling_share, dtype=numpy.float64)
+        if len(src):
+            # bincount 等价于转置稀疏邻接矩阵乘向量，避免 scipy 依赖。
+            source_share = x * inv_out
+            nxt += numpy.bincount(
+                dst,
+                weights=alpha * source_share[src] * edge_weight,
+                minlength=n,
+            )
+        err = float(numpy.abs(nxt - x).sum())
+        x = nxt
+        if err < n * tol:
+            return {u: float(x[i]) for i, u in enumerate(nodes)}, it
+    return {u: float(x[i]) for i, u in enumerate(nodes)}, max_iter
 
 
 def pagerank_incremental(
